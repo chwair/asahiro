@@ -44,6 +44,7 @@ struct AppConfig: Codable, Equatable {
     var frameCap: Int
     var launchArgs: String
     var hideLauncherWhilePlaying: Bool
+    var hideOtherApps: Bool
     var launchFix: Bool
     var steamPatch: Bool
     var modsEnabled: Bool
@@ -64,6 +65,7 @@ struct AppConfig: Codable, Equatable {
         case frameCap = "frame_cap"
         case launchArgs = "launch_args"
         case hideLauncherWhilePlaying = "hide_launcher_while_playing"
+        case hideOtherApps = "hide_other_apps"
         case launchFix = "launch_fix"
         case steamPatch = "steam_patch"
         case modsEnabled = "mods_enabled"

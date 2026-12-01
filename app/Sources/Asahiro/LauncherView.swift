@@ -126,8 +126,14 @@ private struct Logos: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .task(id: model.art?.local.theme) {
-            guard let theme = model.art?.local.theme, theme != partsFor else { return }
+            guard let theme = model.art?.local.theme else {
+                parts = nil
+                partsFor = nil
+                return
+            }
+            guard theme != partsFor else { return }
             let loaded = await Task.detached(priority: .userInitiated) { ThemeParts.load(themePath: theme) }.value
+            guard !Task.isCancelled else { return }
             withAnimation(Motion.quick) {
                 parts = loaded
                 partsFor = theme

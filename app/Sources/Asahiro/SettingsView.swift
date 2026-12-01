@@ -253,6 +253,8 @@ struct SettingsView: View {
         }
         SettingsGroup(header: "Launcher") {
             SettingsToggle(title: "Hide launcher while playing", isOn: c.hideLauncherWhilePlaying)
+            SettingsToggle(title: "Hide other apps while playing", subtitle: "Hidden windows stop drawing, freeing CPU for the game.",
+                           isOn: c.hideOtherApps)
             SettingsRow(title: "Zenless Zone Zero app", subtitle: shortcutSubtitle) {
                 HStack(spacing: Space.xs) {
                     switch shortcutStatus {

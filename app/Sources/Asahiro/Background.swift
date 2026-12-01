@@ -168,11 +168,9 @@ struct ThemeParts {
     let gameLogo: NSImage
     let updateBlock: NSImage?
 
-    private static let panel: (Double, Double, Double) = (14, 18, 17)
-
     static func load(themePath: String) -> ThemeParts? {
         let src = URL(fileURLWithPath: themePath)
-        let dir = src.deletingLastPathComponent().appendingPathComponent("parts-" + src.deletingPathExtension().lastPathComponent)
+        let dir = src.deletingLastPathComponent().appendingPathComponent("parts-v2-" + src.deletingPathExtension().lastPathComponent)
         let logoURL = dir.appendingPathComponent("mark.png")
         let updateURL = dir.appendingPathComponent("update.png")
         if let logo = NSImage(contentsOf: logoURL) {
@@ -182,15 +180,15 @@ struct ThemeParts {
               let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let parts = extract(cg) else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        write(parts.0, to: logoURL)
         if let update = parts.1 { write(update, to: updateURL) }
+        write(parts.0, to: logoURL)
         return ThemeParts(gameLogo: NSImage(cgImage: parts.0, size: .zero),
                           updateBlock: parts.1.map { NSImage(cgImage: $0, size: .zero) })
     }
 
     private static func write(_ cg: CGImage, to url: URL) {
         guard let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
-        try? data.write(to: url)
+        try? data.write(to: url, options: .atomic)
     }
 
     private static func extract(_ cg: CGImage) -> (CGImage, CGImage?)? {
@@ -204,22 +202,29 @@ struct ThemeParts {
         var out = [UInt8](repeating: 0, count: w * h * 4)
         var rowHasLogo = [Bool](repeating: false, count: h)
         for y in 0..<h {
+            // HoYo changes the panel colour between themes. Sample the margin before the artwork.
+            let sample = (y * w + w / 25) * 4
+            let sampleAlpha = Double(px[sample + 3]) / 255
+            let panel = (0..<3).map { channel in
+                sampleAlpha > 0.02 ? Double(px[sample + channel]) / sampleAlpha : 0
+            }
             for x in 0..<w {
                 let i = (y * w + x) * 4
                 let a = Double(px[i + 3]) / 255
                 if a < 0.02 { continue }
                 let c = [Double(px[i]) / a, Double(px[i + 1]) / a, Double(px[i + 2]) / a]
-                let k = [panel.0, panel.1, panel.2]
                 var ca = 0.0
                 for j in 0..<3 {
-                    let d = c[j] - k[j]
-                    ca = max(ca, d > 0 ? d / (255 - k[j]) : -d / k[j])
+                    let d = c[j] - panel[j]
+                    // A small channel value can turn rounding noise into an opaque pixel.
+                    let range = d > 0 ? 255 - panel[j] : panel[j]
+                    ca = max(ca, abs(d) / max(32, range))
                 }
                 ca = min(1, ca)
                 let alpha = ca * a
                 if alpha < 0.03 { continue }
                 for j in 0..<3 {
-                    let fg = min(255, max(0, k[j] + (c[j] - k[j]) / ca))
+                    let fg = min(255, max(0, panel[j] + (c[j] - panel[j]) / ca))
                     out[i + j] = UInt8(fg * alpha)
                 }
                 out[i + 3] = UInt8(alpha * 255)

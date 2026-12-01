@@ -90,6 +90,8 @@ pub struct Config {
     pub frame_cap: u32,
     pub launch_args: String,
     pub hide_launcher_while_playing: bool,
+    // hides every other app's windows while the game runs so they stop drawing
+    pub hide_other_apps: bool,
     pub launch_fix: bool,
     pub steam_patch: bool,
     pub mods_enabled: bool,
@@ -114,6 +116,7 @@ impl Default for Config {
             frame_cap: 60,
             launch_args: String::new(),
             hide_launcher_while_playing: true,
+            hide_other_apps: false,
             launch_fix: false,
             steam_patch: true,
             mods_enabled: false,

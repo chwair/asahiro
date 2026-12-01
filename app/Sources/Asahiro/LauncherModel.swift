@@ -296,6 +296,25 @@ final class LauncherModel: ObservableObject {
         if quickMode { NSApp.setActivationPolicy(.accessory) }
     }
 
+    private var hiddenApps: [NSRunningApplication] = []
+
+    // hidden windows are occluded, so their apps stop drawing and leave the cpu to the game. the game and
+    // wine's own processes are left alone, and only apps hidden here are brought back
+    func hideOtherApps() {
+        let ownID = Bundle.main.bundleIdentifier
+        hiddenApps = NSWorkspace.shared.runningApplications.filter { app in
+            guard app.activationPolicy == .regular, !app.isHidden, let id = app.bundleIdentifier else { return false }
+            if id == ownID || id == GameShortcut.gameBundleID || id.hasPrefix("com.codeweavers.") { return false }
+            return !(app.executableURL?.path.contains("/wine") ?? false)
+        }
+        hiddenApps.forEach { $0.hide() }
+    }
+
+    func restoreOtherApps() {
+        hiddenApps.filter { !$0.isTerminated }.forEach { $0.unhide() }
+        hiddenApps = []
+    }
+
     // explicit check from the version pill, keeps the spinner up for a moment so it reads as work
     func checkForUpdates() {
         guard !checking else { return }
@@ -419,9 +438,13 @@ final class LauncherModel: ObservableObject {
             if config?.hideLauncherWhilePlaying == true, !quickMode {
                 NSApp.hide(nil)
             }
+            if config?.hideOtherApps == true { hideOtherApps() }
         case "finished":
             activity = nil
-            if kind == .launch { stopBouncing() }
+            if kind == .launch {
+                stopBouncing()
+                restoreOtherApps()
+            }
             if kind == .launch, quickMode {
                 gameRunning = false
                 // a quick launch leaves no trace once the game closes, a failure brings the launcher up
