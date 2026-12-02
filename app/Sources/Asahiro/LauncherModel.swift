@@ -34,15 +34,16 @@ enum TaskKind: String {
 }
 
 enum TaskPhase: String {
-    case download, verify, install, patch, repair
+    case download, verify, install, patch, repair, sync
 
-    var title: String {
+    var title: String? {
         switch self {
         case .download: "Downloading"
         case .verify: "Verifying"
         case .install: "Installing"
         case .patch: "Patching"
         case .repair: "Repairing"
+        case .sync: nil
         }
     }
 }
@@ -64,7 +65,7 @@ struct Activity {
     // pausing only makes sense while bytes are moving or being hashed
     var pausable: Bool {
         guard kind != .launch, let phase else { return false }
-        return phase == .download || phase == .verify
+        return phase == .download || phase == .verify || phase == .sync
     }
 }
 

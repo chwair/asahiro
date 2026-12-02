@@ -22,6 +22,8 @@ libc = "0.2"
 sha2 = "0.10"
 p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 base64 = "0.22"
+prost = "0.14"
+zstd = "0.13"
 
 [profile.release]
 opt-level = 3

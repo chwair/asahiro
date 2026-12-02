@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sophon::{Branch, Release};
 use crate::util::{cache_dir, err, md5_str, Result};
 
 const API: &str = "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api";
@@ -53,6 +54,10 @@ pub struct Channel {
 pub struct Manifest {
     pub main: Channel,
     pub pre_download: Channel,
+    #[serde(skip)]
+    pub(crate) sophon: Option<Release>,
+    #[serde(skip)]
+    pub(crate) sophon_predownload: Option<Release>,
 }
 
 impl Manifest {
@@ -64,7 +69,17 @@ impl Manifest {
     }
 
     pub fn predownload_version(&self) -> Option<&str> {
+        if let Some(release) = &self.sophon_predownload {
+            return Some(release.version());
+        }
         self.pre_download.major.as_ref().map(|m| m.version.as_str()).filter(|v| !v.is_empty())
+    }
+
+    pub fn latest_version(&self) -> Result<&str> {
+        match &self.sophon {
+            Some(release) => Ok(release.version()),
+            None => Ok(&self.latest()?.version),
+        }
     }
 }
 
@@ -122,6 +137,20 @@ pub fn manifest(force: bool) -> Result<Manifest> {
             }
         }
     }
+    let branches = game_branches()?;
+    let m = if branches.main.available() {
+        let sophon = Release::fetch(branches.main)?;
+        let sophon_predownload = branches.pre_download.filter(|b| b.available())
+            .and_then(|b| Release::fetch(b).ok());
+        Manifest { sophon: Some(sophon), sophon_predownload, ..Manifest::default() }
+    } else {
+        zip_manifest(&branches.main.tag)?
+    };
+    *cached = Some((Instant::now(), m.clone()));
+    Ok(m)
+}
+
+fn zip_manifest(live: &str) -> Result<Manifest> {
     let v = get_json(&format!("{API}/getGamePackages?launcher_id={LAUNCHER_ID}"))?;
     let entry = v["data"]["game_packages"]
         .as_array()
@@ -131,22 +160,25 @@ pub fn manifest(force: bool) -> Result<Manifest> {
         return err("zenless zone zero is missing from the package list");
     };
     let mut m: Manifest = serde_json::from_value(entry)?;
-    // the zip package list lags behind since hoyoplay moved to sophon downloads, so a released version can
-    // still sit in pre_download. the branch list is current, so its tag decides which one is live
-    if let Some(live) = live_version() {
-        let stale = m.main.major.as_ref().is_some_and(|p| p.version != live);
-        if stale && m.predownload_version() == Some(live.as_str()) {
-            m.main = std::mem::take(&mut m.pre_download);
-        }
+    if m.main.major.as_ref().is_some_and(|p| p.version != live) && m.predownload_version() == Some(live) {
+        m.main = std::mem::take(&mut m.pre_download);
     }
-    *cached = Some((Instant::now(), m.clone()));
     Ok(m)
 }
 
-fn live_version() -> Option<String> {
-    let v = get_json(&format!("{API}/getGameBranches?launcher_id={LAUNCHER_ID}")).ok()?;
-    let branch = v["data"]["game_branches"].as_array()?.iter().find(|x| x["game"]["biz"] == BIZ)?;
-    branch["main"]["tag"].as_str().filter(|t| !t.is_empty()).map(String::from)
+#[derive(Deserialize)]
+struct GameBranches {
+    #[serde(default)]
+    main: Branch,
+    pre_download: Option<Branch>,
+}
+
+fn game_branches() -> Result<GameBranches> {
+    let v = get_json(&format!("{API}/getGameBranches?launcher_id={LAUNCHER_ID}"))?;
+    let branch = v["data"]["game_branches"].as_array()
+        .and_then(|a| a.iter().find(|x| x["game"]["biz"] == BIZ))
+        .ok_or("HoYoPlay did not return branches for Zenless Zone Zero")?;
+    Ok(serde_json::from_value(branch.clone())?)
 }
 
 fn art_cache_file() -> PathBuf {

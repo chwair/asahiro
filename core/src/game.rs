@@ -10,6 +10,7 @@ use crate::api::{Manifest, Package};
 use crate::archive;
 use crate::config::Config;
 use crate::download::{self, fetch, fetch_simple, Meter};
+use crate::sophon::{self, Mode};
 use crate::util::{data_dir, err, free_space, human_size, md5_file, Result, Task};
 
 pub const EXECUTABLE: &str = "ZenlessZoneZero.exe";
@@ -48,7 +49,7 @@ fn file_name(url: &str) -> &str {
 }
 
 pub fn installed_version(dir: &Path) -> Option<String> {
-    if !dir.join(EXECUTABLE).exists() {
+    if sophon::installing_marker(dir).exists() || !dir.join(EXECUTABLE).exists() {
         return None;
     }
     if let Ok(ini) = std::fs::read_to_string(dir.join("config.ini")) {
@@ -89,12 +90,15 @@ pub fn installed_voice_packs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn write_config_ini(dir: &Path, version: &str) -> Result<()> {
-    let ini = format!(
+fn config_ini(version: &str) -> String {
+    format!(
         "[General]\r\ngame_version={}\r\nchannel={}\r\nsub_channel={}\r\ncps={}\r\n",
         version, CHANNEL, SUB_CHANNEL, CPS
-    );
-    std::fs::write(dir.join("config.ini"), ini)?;
+    )
+}
+
+fn write_config_ini(dir: &Path, version: &str) -> Result<()> {
+    std::fs::write(dir.join("config.ini"), config_ini(version))?;
     Ok(())
 }
 
@@ -120,17 +124,25 @@ fn predownload_packages<'a>(dir: &Path, m: &'a Manifest, current: &str) -> Vec<&
 
 pub fn state(cfg: &Config, m: &Manifest) -> Result<GameState> {
     let dir = cfg.game_path();
-    let latest = m.latest()?;
+    let latest = m.latest_version()?;
     let version = installed_version(&dir);
     let installed = version.is_some();
-    let update_available = version.as_deref().map(|v| cmp_version(v, &latest.version).is_lt()).unwrap_or(false);
-    let can_update = version.as_deref().map(|v| m.main.patches.iter().any(|p| p.version == v)).unwrap_or(false);
+    let update_available = version.as_deref().is_some_and(|v| cmp_version(v, latest).is_lt());
+    let can_update = if m.sophon.is_some() {
+        update_available
+    } else {
+        version.as_deref().is_some_and(|v| m.main.patches.iter().any(|p| p.version == v))
+    };
     let tmp = tmp_dir(&dir);
+    let voice_packs = installed_voice_packs(&dir);
 
     let predownload = m.predownload_version().map(String::from).filter(|pv| {
         version.as_deref().map(|v| cmp_version(v, pv).is_lt()).unwrap_or(false)
     });
     let predownload_ready = match (&predownload, &version) {
+        (Some(_), _) if m.sophon_predownload.is_some() => {
+            m.sophon_predownload.as_ref().is_some_and(|release| release.is_ready(&dir, &voice_packs))
+        }
         (Some(_), Some(v)) => {
             let pkgs = predownload_packages(&dir, m, v);
             !pkgs.is_empty() && pkgs.iter().all(|p| download::is_complete(&tmp.join(file_name(&p.url)), p.size(), &p.md5))
@@ -138,19 +150,24 @@ pub fn state(cfg: &Config, m: &Manifest) -> Result<GameState> {
         _ => false,
     };
 
-    let pkgs = install_packages(cfg, m)?;
+    let (download_size, install_size) = if let Some(release) = &m.sophon {
+        release.sizes(&cfg.voice_packs)
+    } else {
+        let pkgs = install_packages(cfg, m)?;
+        (pkgs.iter().map(|p| p.size()).sum(), pkgs.iter().map(|p| p.unpacked_size()).sum())
+    };
     Ok(GameState {
         game_dir: dir.to_string_lossy().into_owned(),
         installed,
         version,
-        latest: latest.version.clone(),
+        latest: latest.to_string(),
         update_available,
         can_update,
         predownload,
         predownload_ready,
-        voice_packs: installed_voice_packs(&dir),
-        download_size: pkgs.iter().map(|p| p.size()).sum(),
-        install_size: pkgs.iter().map(|p| p.unpacked_size()).sum(),
+        voice_packs,
+        download_size,
+        install_size,
         free_space: free_space(&dir).unwrap_or(0),
         partial_download: std::fs::read_dir(&tmp).map(|mut d| d.next().is_some()).unwrap_or(false),
     })
@@ -185,6 +202,18 @@ fn check_space(dir: &Path, needed: u64) -> Result<()> {
 
 pub fn install(task: &Task, cfg: &Config, m: &Manifest) -> Result<()> {
     let dir = cfg.game_path();
+    let _lock = sophon::lock(&dir)?;
+    if let Some(release) = &m.sophon {
+        let current = installed_version(&dir);
+        if current.is_none() {
+            sophon::mark_installing(&dir)?;
+        }
+        sophon::sync(task, &dir, release, current.as_deref().map(|v| (release, v)), &cfg.voice_packs, Mode::Install)?;
+        sophon::save_version(&dir, &config_ini(release.version()))?;
+        sophon::finish_install(&dir)?;
+        task.status("Installed");
+        return Ok(());
+    }
     std::fs::create_dir_all(&dir)?;
     let latest = m.latest()?;
     let pkgs = install_packages(cfg, m)?;
@@ -224,7 +253,23 @@ pub fn install(task: &Task, cfg: &Config, m: &Manifest) -> Result<()> {
 // new version before the launcher api does, so this lets an already downloaded update go in early
 pub fn update(task: &Task, cfg: &Config, m: &Manifest, use_predownload: bool) -> Result<()> {
     let dir = cfg.game_path();
-    let Some(current) = installed_version(&dir) else { return err("the game is not installed") };
+    let _lock = sophon::lock(&dir)?;
+    let current = installed_version(&dir).ok_or("the game is not installed")?;
+    let sophon_release = if use_predownload { &m.sophon_predownload } else { &m.sophon };
+    if use_predownload || sophon_release.is_some() {
+        crate::wine::restore_vulkan(&dir);
+    }
+    if let Some(release) = sophon_release {
+        if !cmp_version(&current, release.version()).is_lt() {
+            return err(format!("the installed game is already at version {current}"));
+        }
+        let voices = installed_voice_packs(&dir);
+        let source = m.sophon.as_ref().map(|main| (main, current.as_str()));
+        sophon::sync(task, &dir, release, source, &voices, Mode::Update)?;
+        sophon::save_version(&dir, &config_ini(release.version()))?;
+        task.status(format!("Updated to {}", release.version()));
+        return Ok(());
+    }
     let (channel, target) = if use_predownload {
         let Some(v) = m.predownload_version() else { return err("there is no pre-download to apply") };
         (&m.pre_download, v.to_string())
@@ -265,7 +310,15 @@ pub fn update(task: &Task, cfg: &Config, m: &Manifest, use_predownload: bool) ->
 
 pub fn predownload(task: &Task, cfg: &Config, m: &Manifest) -> Result<()> {
     let dir = cfg.game_path();
-    let Some(current) = installed_version(&dir) else { return err("the game is not installed") };
+    let _lock = sophon::lock(&dir)?;
+    let current = installed_version(&dir).ok_or("the game is not installed")?;
+    if let Some(release) = &m.sophon_predownload {
+        if !cmp_version(&current, release.version()).is_lt() {
+            return err("no pre-download is available for this version");
+        }
+        let source = m.sophon.as_ref().map(|main| (main, current.as_str()));
+        return sophon::sync(task, &dir, release, source, &installed_voice_packs(&dir), Mode::Predownload);
+    }
     let pkgs = predownload_packages(&dir, m, &current);
     if pkgs.is_empty() {
         return err("no pre-download is available for this version");
@@ -395,8 +448,15 @@ struct PkgEntry {
 // checks every file listed in pkg_version and re-downloads the broken ones
 pub fn verify(task: &Task, cfg: &Config, m: &Manifest) -> Result<()> {
     let dir = cfg.game_path();
-    if installed_version(&dir).is_none() {
-        return err("the game is not installed");
+    let _lock = sophon::lock(&dir)?;
+    let current = installed_version(&dir).ok_or("the game is not installed")?;
+    crate::wine::restore_vulkan(&dir);
+    if let Some(main) = &m.sophon {
+        let release = match &m.sophon_predownload {
+            Some(pre) if pre.version() == current => pre.clone(),
+            _ => main.for_version(&current)?,
+        };
+        return sophon::sync(task, &dir, &release, None, &installed_voice_packs(&dir), Mode::Verify);
     }
     let latest = m.latest()?;
     let mut entries = Vec::new();
@@ -464,8 +524,7 @@ pub fn verify(task: &Task, cfg: &Config, m: &Manifest) -> Result<()> {
     task.log(format!("{} files need repair", broken.len()));
     task.phase("repair");
     // an early applied pre-download is newer than the live release, repair from its own file list
-    let installed = installed_version(&dir).unwrap_or_default();
-    let source = m.pre_download.major.as_ref().filter(|p| p.version == installed).unwrap_or(latest);
+    let source = m.pre_download.major.as_ref().filter(|p| p.version == current).unwrap_or(latest);
     let base = source.res_list_url.trim_end_matches('/');
     for (i, e) in broken.iter().enumerate() {
         task.status(format!("Repairing {} ({}/{})", e.remote_name, i + 1, broken.len()));

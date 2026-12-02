@@ -5,6 +5,7 @@ pub mod download;
 pub mod game;
 pub mod mods;
 pub mod runner;
+mod sophon;
 pub mod util;
 pub mod wine;
 
@@ -72,15 +73,9 @@ pub fn run_task(task: &Task, req: &Value) -> Result<()> {
     match cmd {
         "install" => game::install(task, &cfg, &api::manifest(true)?),
         "update" => game::update(task, &cfg, &api::manifest(true)?, false),
-        "apply_predownload" => {
-            wine::restore_vulkan(&cfg.game_path());
-            game::update(task, &cfg, &api::manifest(true)?, true)
-        }
+        "apply_predownload" => game::update(task, &cfg, &api::manifest(true)?, true),
         "predownload" => game::predownload(task, &cfg, &api::manifest(true)?),
-        "verify" => {
-            wine::restore_vulkan(&cfg.game_path());
-            game::verify(task, &cfg, &api::manifest(false)?)
-        }
+        "verify" => game::verify(task, &cfg, &api::manifest(false)?),
         "create_bottle" => wine::create_bottle(task, &cfg),
         "apply_bottle" => wine::apply_bottle(task, &cfg),
         "launch" => wine::launch(task, &cfg),

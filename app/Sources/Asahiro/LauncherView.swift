@@ -402,11 +402,16 @@ private struct StatusPanel: View {
         }
     }
 
-    // core details read "Verifying  3.0 GB / 75.8 GB", the label already says what is happening so keep the numbers
+    // The core prefixes progress details with a label separated by two spaces.
     private func progressLine(_ a: Activity) -> String {
         if let range = a.detail.range(of: "  ") {
-            let numbers = a.detail[range.upperBound...].trimmingCharacters(in: .whitespaces)
-            if !numbers.isEmpty { return numbers }
+            let detail = a.detail[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            if !detail.isEmpty {
+                if a.paused, let speed = detail.range(of: "  ·  ") {
+                    return String(detail[..<speed.lowerBound])
+                }
+                return detail
+            }
         }
         return a.status
     }
