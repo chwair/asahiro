@@ -104,7 +104,9 @@ impl Runner {
                 c.env("CX_APPLEGPTK_LIBD3DSHARED_PATH", d3dshared);
             }
         }
-        c.env("WINEDEBUG", "-all");
+        if !b.env.contains_key("WINEDEBUG") {
+            c.env("WINEDEBUG", "-all");
+        }
         c
     }
 
@@ -533,7 +535,8 @@ fn launch_args(cfg: &Config) -> Vec<String> {
 }
 
 // dxmt paces presents itself, d3dmetal gets the same from our hooks swapping in presentDrawable:afterMinimumDuration:.
-// the hooks also put the game bundle's icon in the dock and can move the game into a macos fullscreen space. crossover's wine is a perl script, and macos strips DYLD_ variables
+// the hooks also put the game bundle's icon in the dock and can move the game into a macos fullscreen space, and they let games find
+// the dualsense's haptics and speaker. crossover's wine is a perl script, and macos strips DYLD_ variables
 // from system binaries, so they only load on the bundled runner
 fn apply_hooks(task: &Task, cfg: &Config, rn: &Runner, c: &mut Command) {
     let b = &cfg.bottle;
@@ -545,9 +548,6 @@ fn apply_hooks(task: &Task, cfg: &Config, rn: &Runner, c: &mut Command) {
     }
     let pace = cfg.frame_cap > 0 && b.graphics_backend == GraphicsBackend::D3dmetal;
     let icon = runner::game_app_icon();
-    if !pace && icon.is_none() && !cfg.native_fullscreen {
-        return;
-    }
     let p = match runner::hooks_path() {
         Ok(p) => p,
         Err(e) => return task.log(format!("hooks skipped: {}", e)),
@@ -557,6 +557,7 @@ fn apply_hooks(task: &Task, cfg: &Config, rn: &Runner, c: &mut Command) {
         libs = format!("{}:{}", libs, user.trim());
     }
     c.env("DYLD_INSERT_LIBRARIES", libs);
+    c.env("ASAHIRO_DUALSENSE_AUDIO", "1");
     if pace {
         c.env("ASAHIRO_FRAME_CAP", cfg.frame_cap.to_string());
     }
@@ -568,12 +569,18 @@ fn apply_hooks(task: &Task, cfg: &Config, rn: &Runner, c: &mut Command) {
     }
 }
 
-// zzmi needs native d3d11 so the 3dmigoto dll loaded by path is not swapped for the builtin one
+// zzmi needs native d3d11 so the 3dmigoto dll loaded by path is not swapped for the builtin one. wine's xaudio2 2.8 and up
+// play on the default device whichever one the game picks, without them wwise falls back to 2.7, which gets the dualsense's
+// speaker right
 fn dll_overrides(cfg: &Config, mods: bool) -> Option<String> {
     let user = cfg.bottle.dll_overrides.trim();
     let mut parts: Vec<String> = user.split(';').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
-    if mods && !parts.iter().any(|p| p.split('=').next().is_some_and(|k| k.split(',').any(|d| d.trim() == "d3d11"))) {
+    let set = |dll: &str| user.split(';').any(|p| p.split('=').next().is_some_and(|k| k.split(',').any(|d| d.trim() == dll)));
+    if mods && !set("d3d11") {
         parts.push("d3d11=n,b".into());
+    }
+    if cfg.runner == RunnerKind::Bundled && !set("xaudio2_8") && !set("xaudio2_9") {
+        parts.push("xaudio2_8,xaudio2_9=".into());
     }
     (!parts.is_empty()).then(|| parts.join(";"))
 }
